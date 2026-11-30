@@ -54,15 +54,20 @@ and the `$AllowedSender` line in `rsyslog.conf`, then rebuild rsyslog.
 
 ## Deploy on the rsyslog server (Linux VPS)
 
-### 1. Install Docker
+### 1. Install Docker (CentOS)
+
+Use Docker's official CentOS repository:
 
 ```bash
-sudo apt update
-sudo apt install -y docker.io docker-compose-v2
+sudo dnf -y install dnf-plugins-core
+sudo dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+sudo dnf -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin
 sudo systemctl enable --now docker
+docker compose version
 ```
 
-Use Docker's official packages instead if your distribution provides them.
+If `docker compose version` does not print a version, the compose plugin is missing. Install
+`docker-compose-plugin` again.
 
 ### 2. Copy the repo and create the environment file
 
@@ -92,17 +97,31 @@ docker compose ps
 
 `migrate` should show `Exited (0)`. `mariadb` and `api` should show `healthy`.
 
-### 5. Open the firewall
+### 5. Open the firewall (firewalld)
 
-Allow only what is needed. Example with `ufw`:
+Allow only the sources that need access:
 
 ```bash
-sudo ufw allow from 192.168.100.0/24 to any port 514 proto tcp   # syslog from the VMs
-sudo ufw allow from <client-app-ip> to any port 80 proto tcp     # API access for the client app
-sudo ufw enable
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.100.0/24" port port="514" protocol="tcp" accept'
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<client-app-ip>" port port="80" protocol="tcp" accept'
+sudo firewall-cmd --reload
+sudo firewall-cmd --list-all
 ```
 
+Docker-published ports (514 and 80) are forwarded by Docker's own rules, so firewalld rules
+like these do not filter them. The restriction is enforced by the application allow lists:
+the `$AllowedSender` line in `rsyslog.conf` (port 514) and the `allow` lines in `nginx.conf`
+(port 80). Keep those lists correct. To filter at the firewall too, add rules to Docker's
+`DOCKER-USER` chain.
+
 The API is published on 127.0.0.1 only, so it is reachable through nginx, not directly.
+
+### CentOS and SELinux
+
+If SELinux is enforcing (`getenforce`), bind-mounted files need the right label. The nginx
+config is mounted with `:ro,z` in `docker-compose.yml` for this reason. If a container logs
+"permission denied" on a mounted file, check `sudo ausearch -m avc -ts recent`. Do not turn
+SELinux off. Fix the label instead.
 
 ### Services
 
@@ -134,8 +153,8 @@ Set up each VM once. The VM's own hostname does not matter, because the server n
    sudo systemctl restart haproxy
    ```
 3. On the database servers (db01, db02, db03): copy `deploy/rsyslog/client/mariadb-logging.cnf`
-   to `/etc/mysql/mariadb.conf.d/99-logmon.cnf`, then restart MariaDB. Check the option names
-   for your version first: `mariadbd --help --verbose | grep -i syslog`.
+   to `/etc/my.cnf.d/99-logmon.cnf` (CentOS), then restart MariaDB. Check the option names for
+   your version first: `mariadbd --help --verbose | grep -i syslog`.
 
 Test from any VM:
 ```bash
