@@ -1,0 +1,14 @@
+# MariaDB / Galera error log to syslog for db01, db02 and db03.
+# Put this in /etc/mysql/mariadb.conf.d/99-logmon.cnf (or another file read after the defaults).
+#
+# Galera (wsrep) messages are written to the MariaDB error log. With log_syslog enabled they
+# go to syslog, and rsyslog forwards them to the logmon server.
+#
+# Check the option names for your MariaDB version first:
+#     mariadbd --help --verbose | grep -i syslog
+# Then restart: systemctl restart mariadb
+
+[mysqld]
+log_syslog = 1
+log_syslog_facility = daemon
+log_syslog_tag = mariadbd

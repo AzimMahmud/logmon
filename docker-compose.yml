@@ -1,0 +1,115 @@
+# Full stack: MariaDB (Galera-compatible), schema init, REST API, collector, notifier and rsyslog receiver.
+#
+#   cp .env.example .env     # then set the passwords
+#   docker compose up -d --build
+#   open http://localhost:8000/docs
+
+x-app-env: &app-env
+  LOGMON_DATABASE_URL: "mysql+pymysql://${MYSQL_USER:-logmon}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mariadb:3306/${MYSQL_DATABASE:-logmon}"
+  LOGMON_LOG_GLOB: "/var/log/remote/*/*.log"
+  LOGMON_BATCH_SIZE: "500"
+  LOGMON_SSH_FAILURE_THRESHOLD: "${LOGMON_SSH_FAILURE_THRESHOLD:-5}"
+  LOGMON_SSH_FAILURE_WINDOW_MINUTES: "${LOGMON_SSH_FAILURE_WINDOW_MINUTES:-10}"
+  LOGMON_SMTP_HOST: "${SMTP_HOST:-}"
+  LOGMON_SMTP_PORT: "${SMTP_PORT:-587}"
+  LOGMON_SMTP_USERNAME: "${SMTP_USERNAME:-}"
+  LOGMON_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+  LOGMON_SMTP_SENDER: "${SMTP_SENDER:-logmon@localhost}"
+  LOGMON_SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+  LOGMON_ALERT_RECIPIENTS: "${ALERT_RECIPIENTS:-}"
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: logmon:0.1.0
+  environment:
+    <<: *app-env
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+
+services:
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MARIADB_DATABASE: ${MYSQL_DATABASE:-logmon}
+      MARIADB_USER: ${MYSQL_USER:-logmon}
+      MARIADB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # One-shot: creates or updates the tables, then exits.
+  migrate:
+    <<: *app
+    command: ["init-db"]
+    restart: "no"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  # Reached through nginx. Published on loopback only, for local checks.
+  api:
+    <<: *app
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+
+  # Entry point for client apps on other VPSes (plain HTTP). Allowed client addresses are in
+  # deploy/nginx/nginx.conf.
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The image health check probes the API, which these workers do not run.
+  collector:
+    <<: *app
+    command: ["collect", "--interval", "5"]
+    healthcheck:
+      disable: true
+    volumes:
+      - remote-logs:/var/log/remote:ro
+
+  notifier:
+    <<: *app
+    command: ["notify", "--interval", "30"]
+    healthcheck:
+      disable: true
+
+  rsyslog:
+    build:
+      context: deploy/rsyslog
+    image: logmon-rsyslog:0.1.0
+    ports:
+      - "${SYSLOG_PORT:-514}:514/tcp"
+    volumes:
+      - remote-logs:/var/log/remote
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  remote-logs:
