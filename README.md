@@ -32,7 +32,7 @@ Only this server runs Docker. Clients reach it by IP only.
 3. The collector reads new complete lines, parses them (RFC 5424, RFC 3164 or raw), classifies
    them and stores them in MariaDB. Rules run in the same transaction.
 4. A rule that fires opens an incident, or adds to an open one.
-5. Client apps read the data through nginx on port 80, which allows only listed addresses.
+5. Client apps read the data through nginx on port 8080, which allows only listed addresses.
 
 ### Name mapping (by IP)
 
@@ -169,7 +169,8 @@ sudo ss -ltnp | grep ':514 '      # rsyslogd should be listening
 
 ### 6. Start the stack
 
-Ports 80 and 8000 must be free on the server (`sudo ss -ltnp | grep -E ':(80|8000) '`). To use
+nginx listens on 8080, so a web server already using port 80 is not affected. Ports 8080 and 8000
+must be free on the server (`sudo ss -ltnp | grep -E ':(8080|8000) '`). To use
 another HTTP port, change `listen` in `deploy/nginx/nginx.conf`.
 
 ```bash
@@ -190,13 +191,13 @@ Allow only the sources that need access:
 
 ```bash
 sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.100.0/24" port port="514" protocol="tcp" accept'
-sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<client-app-ip>" port port="80" protocol="tcp" accept'
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<client-app-ip>" port port="8080" protocol="tcp" accept'
 sudo firewall-cmd --reload
 sudo firewall-cmd --list-all
 ```
 
-Ports 514 and 80 are on the host network, so firewalld filters them. `$AllowedSender` (514) and
-the nginx `allow` lines (80) are a second check. Remove any broader rule that opens these ports
+Ports 514 and 8080 are on the host network, so firewalld filters them. `$AllowedSender` (514) and
+the nginx `allow` lines (8080) are a second check. Remove any broader rule that opens these ports
 to everyone. The API listens on 127.0.0.1 only.
 
 ### CentOS and SELinux
@@ -223,7 +224,7 @@ Docker (all on the host network):
 | --- | --- | --- |
 | `migrate` | Creates missing tables once, then exits | none |
 | `api` | REST API (FastAPI), docs at `/docs` | 127.0.0.1:8000 |
-| `nginx` | HTTP entry point for client apps, with an IP allow list | 80/tcp |
+| `nginx` | HTTP entry point for client apps, with an IP allow list | 8080/tcp |
 | `collector` | Reads the rsyslog files into the database | none |
 
 ## Client VMs (lb01, lb02, db01, db02, db03, portal)
@@ -269,14 +270,14 @@ logger -t logmon-test "TEST ONLY: No space left on device"
 After about a minute, on the rsyslog server:
 
 ```bash
-curl "http://127.0.0.1/api/v1/logs?search=TEST+ONLY"    # the line was stored
-curl "http://127.0.0.1/api/v1/incidents?status=open"    # an incident was opened
+curl "http://127.0.0.1:8080/api/v1/logs?search=TEST+ONLY"    # the line was stored
+curl "http://127.0.0.1:8080/api/v1/incidents?status=open"    # an incident was opened
 ```
 
 Then resolve the test incident, using its `id` from the second command:
 
 ```bash
-curl -X POST "http://127.0.0.1/api/v1/incidents/<id>/resolve"
+curl -X POST "http://127.0.0.1:8080/api/v1/incidents/<id>/resolve"
 ```
 
 ## Troubleshooting
@@ -288,7 +289,7 @@ curl -X POST "http://127.0.0.1/api/v1/incidents/<id>/resolve"
 | Files exist but no logs are stored | `docker compose logs collector`. An unreadable folder can produce no message: check `getent group logmon` shows GID 10001 and `sudo getfacl /var/log/remote /var/log/remote/*` shows the `logmon` group. Folders created before the ACL was set need `sudo setfacl -R -m g:logmon:rX /var/log/remote` |
 | `migrate` fails | `docker compose logs migrate`. Check the password, grants and TCP access (step 4) |
 | A container fails with a missing bind source | `/var/log/remote` does not exist (step 5) |
-| `nginx` keeps restarting | `docker compose logs nginx`. Port 80 may be in use |
+| `nginx` keeps restarting | `docker compose logs nginx`. Port 8080 may be in use |
 | API returns 403 | Add the client address to the `allow` lines in `deploy/nginx/nginx.conf`, then `docker compose restart nginx` |
 
 After changing `.env`, run `docker compose up -d` to apply it.
@@ -298,9 +299,9 @@ After changing `.env`, run `docker compose up -d` to apply it.
 From a client app VPS (or any address on the allow list):
 
 ```bash
-curl "http://192.168.100.120/api/v1/health"
-curl "http://192.168.100.120/api/v1/logs?host=db01&page_size=20"
-curl "http://192.168.100.120/api/v1/incidents?status=open"
+curl "http://192.168.100.120:8080/api/v1/health"
+curl "http://192.168.100.120:8080/api/v1/logs?host=db01&page_size=20"
+curl "http://192.168.100.120:8080/api/v1/incidents?status=open"
 ```
 
 | Endpoint | Purpose |

@@ -45,7 +45,7 @@ services:
     <<: *app
     command: ["serve", "--host", "127.0.0.1", "--port", "8000"]
 
-  # Entry point for client apps on other VPSes (plain HTTP, port 80). The port and the allowed
+  # Entry point for client apps on other VPSes (plain HTTP, port 8080). The port and the allowed
   # client addresses are in deploy/nginx/nginx.conf.
   nginx:
     image: nginx:1.27-alpine
