@@ -1,4 +1,4 @@
-"""Read-only REST API for querying the logs that rsyslog stores in the database.
+"""Read-only REST API for querying the logs stored in the database.
 
 Note: no `from __future__ import annotations` here. FastAPI must evaluate the parameter
 annotations, and the dependency type alias is defined locally inside create_app."""
@@ -65,7 +65,7 @@ def create_app(
     def event_json(event: SystemEvent) -> dict[str, Any]:
         match = _TAG.match(event.syslog_tag or "")
         program, pid = match["program"] or None, match["pid"]
-        message = (event.message or "").removeprefix(" ")  # rsyslog keeps a leading space
+        message = (event.message or "").removeprefix(" ")  # drop the stored leading space
         kind = classify(message, program)
         return {
             "id": event.id,

@@ -1,23 +1,21 @@
 # logmon: log query API
 
-A read-only REST API over the logs that rsyslog stores in MariaDB (`Syslog.SystemEvents`),
-for the load balancers (HAProxy), the Galera database nodes and the portal.
+A read-only REST API for querying the logs stored in an existing MariaDB database, in the
+`Syslog.SystemEvents` table.
 
 ```
-other servers --syslog--> rsyslog on the VPS --> MariaDB Syslog.SystemEvents
-                                                        ^ read only
-              client --HTTP :8080--> nginx --> logmon API
+client --HTTP :8080--> nginx --> logmon API --read only--> MariaDB Syslog.SystemEvents
 ```
 
-rsyslog and MariaDB are the services already running on the VPS (192.168.100.120). Docker runs
-only the API and nginx. logmon does not receive, collect or write logs, and creates no tables.
-There is no TLS.
+This repo contains only the API and the nginx proxy in front of it. The database, and whatever
+writes the logs into it, are not part of it: logmon does not install, configure or start them,
+and creates no tables. There is no TLS.
 
 Python project managed with [uv](https://docs.astral.sh/uv/).
 
 ## Deploy on the VPS
 
-The VPS needs rsyslog already saving logs to the database through `ommysql`.
+The VPS needs access to the database that holds `SystemEvents`.
 
 ### 1. Install Docker (CentOS)
 
@@ -40,14 +38,9 @@ If `docker compose version` does not print a version, the compose plugin is miss
 mysql -h 127.0.0.1 -u rsyslog -p Syslog -e "DESCRIBE SystemEvents; SELECT ID, ReceivedAt, DeviceReportedTime, FromHost, Facility, Priority, SysLogTag, Message FROM SystemEvents ORDER BY ID DESC LIMIT 5; SELECT NOW(), UTC_TIMESTAMP();"
 ```
 
-- logmon reads the columns named in that query (the standard rsyslog table). If the query
-  fails with an unknown column or table, the API cannot read your table as it is.
-- The newest rows should be recent, and include the other servers in `FromHost`. If not, fix
-  the rsyslog setup first: logmon only shows what is in this table. To receive from other
-  servers, rsyslog needs a listener such as `module(load="imtcp")` and
-  `input(type="imtcp" port="514")`, loaded once, with their messages reaching the `ommysql`
-  action. Check with `sudo rsyslogd -N1` and `sudo ss -ltnp | grep ':514 '`, and open TCP 514 in
-  firewalld for those servers.
+- logmon reads the columns named in that query (the standard rsyslog table layout). If the
+  query fails with an unknown column or table, the API cannot read your table as it is.
+- logmon only shows what is in this table.
 - The login only needs `SELECT` on `Syslog.SystemEvents`. A separate read-only user is safer
   than the `rsyslog` user, which can write:
   ```sql
@@ -55,16 +48,6 @@ mysql -h 127.0.0.1 -u rsyslog -p Syslog -e "DESCRIBE SystemEvents; SELECT ID, Re
   GRANT SELECT ON Syslog.SystemEvents TO 'logmon'@'localhost';
   ```
   Then set `MYSQL_USER` and `MYSQL_PASSWORD` in `.env` to match.
-
-**If you installed an earlier version of logmon**, remove its rsyslog file. It sends remote logs
-to files and keeps them **out of the database**:
-
-```bash
-sudo rm -f /etc/rsyslog.d/10-logmon-receiver.conf /etc/logrotate.d/logmon
-sudo rsyslogd -N1 && sudo systemctl restart rsyslog
-```
-
-If you removed or commented out your own port 514 listener when installing it, restore that.
 
 ### 3. Create the environment file
 
@@ -77,7 +60,7 @@ nano .env             # set MYSQL_PASSWORD and DB_UTC_OFFSET
 
 `DB_UTC_OFFSET` is the time zone of the stored times. Compare `DeviceReportedTime` of a new row
 with `UTC_TIMESTAMP()` from step 2: if it is 6 hours ahead, use `+06:00`; if they match, use
-`+00:00`. rsyslog stores local time by default. One offset applies to all rows, so senders in
+`+00:00`. One offset applies to all rows, so senders in
 different time zones, or daylight saving changes, are not handled.
 
 ### 4. Start
@@ -105,30 +88,6 @@ Open the port in firewalld, once per client address. Use the zone that handles t
 sudo firewall-cmd --permanent --zone=<zone> --add-rich-rule='rule family="ipv4" source address="<client-ip>" port port="8080" protocol="tcp" accept'
 sudo firewall-cmd --reload
 ```
-
-## Client VMs (lb01, lb02, db01, db02, db03, portal)
-
-Set up each VM once.
-
-1. Install the forwarder:
-   ```bash
-   sudo cp deploy/rsyslog/client/logmon-forward.conf /etc/rsyslog.d/90-logmon-forward.conf
-   sudo systemctl restart rsyslog
-   ```
-   It forwards every message to `192.168.100.120:514` and keeps a disk queue (up to 1 GB) if
-   the server is down.
-2. On the load balancers (lb01, lb02): merge `deploy/rsyslog/client/haproxy-logging.cfg` into
-   `/etc/haproxy/haproxy.cfg`, then check and restart:
-   ```bash
-   sudo haproxy -c -f /etc/haproxy/haproxy.cfg
-   sudo systemctl restart haproxy
-   ```
-3. On the database servers (db01, db02, db03): copy `deploy/rsyslog/client/mariadb-logging.cnf`
-   to `/etc/my.cnf.d/99-logmon.cnf` (CentOS), then restart MariaDB. Check the option names for
-   your version first: `mariadbd --help --verbose | grep -i syslog`.
-
-Test from any VM with `logger -t logmon-test "hello from $(hostname)"`, then on the VPS or a
-client: `curl "http://192.168.100.120:8080/api/v1/logs?search=hello+from"`.
 
 ## Using the API
 
@@ -175,7 +134,7 @@ API answers 400 if you try.
 ```bash
 docker compose ps
 docker compose logs -f api
-docker compose down               # stop logmon; rsyslog and MariaDB keep running
+docker compose down               # stop logmon
 docker compose up -d --build      # apply a code or .env change
 docker compose restart nginx      # apply an nginx.conf change
 ```
@@ -183,7 +142,7 @@ docker compose restart nginx      # apply an nginx.conf change
 ## Known limits
 
 - The API has no authentication. Access is limited by the nginx allow list and the firewall.
-- Plain HTTP and plain TCP syslog.
+- Plain HTTP.
 - No incidents, detection rules or alerts: this is a log query API only.
 - The standard `SystemEvents` table has no indexes for these filters, and logmon adds none, so
   queries slow down as it grows. logmon also does not delete old rows. A database administrator
@@ -208,7 +167,6 @@ src/logmon/
   config.py          settings (LOGMON_* environment variables)
   cli.py             serve command
 deploy/
-  rsyslog/client/    log forwarding and logging snippets for the other servers
   nginx/nginx.conf   reverse proxy and client allow list
 tests/               pytest suite
 ```

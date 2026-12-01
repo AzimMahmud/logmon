@@ -1,4 +1,4 @@
-"""Read-only access to the table that rsyslog (ommysql) writes.
+"""Read-only access to the existing SystemEvents log table.
 
 logmon never creates or changes tables. Only the columns it reads are mapped."""
 

@@ -14,11 +14,11 @@ _OFFSET = re.compile(r"^([+-])(\d{2}):([0-5]\d)$")
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOGMON_", env_file=".env", extra="ignore")
 
-    # The database that rsyslog writes to, e.g.
+    # The database that holds the logs, e.g.
     # mysql+pymysql://user:password@127.0.0.1:3306/Syslog?charset=utf8mb4
     database_url: str = "sqlite:///./logmon.db"
 
-    # UTC offset of the times stored in SystemEvents. rsyslog stores local time by default.
+    # UTC offset of the times stored in SystemEvents.
     db_utc_offset: str = "+00:00"
 
     @field_validator("db_utc_offset")

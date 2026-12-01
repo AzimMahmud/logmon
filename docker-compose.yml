@@ -1,6 +1,5 @@
-# Read-only log query API and nginx. rsyslog and MariaDB are NOT in this stack: they are the
-# services already running on the VPS, and rsyslog writes the logs into the database. Both
-# containers use the host network, so the API reaches MariaDB on 127.0.0.1.
+# Read-only log query API and nginx. The database is NOT in this stack. Both containers use the
+# host network, so the API reaches a MariaDB on the same server at 127.0.0.1.
 #
 #   cp .env.example .env     # then set the database password
 #   docker compose up -d --build
