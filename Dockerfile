@@ -19,7 +19,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev
 
-# Unprivileged user. The UID must match the group that owns the rsyslog files (see deploy/rsyslog).
+# Unprivileged user. The GID must match the host's logmon group, which can read the files that
+# rsyslog writes (see README.md).
 RUN groupadd --system --gid 10001 logmon \
  && useradd --system --uid 10001 --gid logmon --home /app --shell /usr/sbin/nologin logmon \
  && mkdir -p /var/log/remote \

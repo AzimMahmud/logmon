@@ -99,6 +99,11 @@ class NotificationOutbox(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+# The database may be an existing one with a non-Unicode default character set.
+for _table in Base.metadata.tables.values():
+    _table.dialect_options["mysql"]["charset"] = "utf8mb4"
+
+
 def make_engine(url: str) -> Engine:
     kwargs: dict = {"pool_pre_ping": True}
     if url.startswith("sqlite"):
