@@ -21,5 +21,4 @@ def settings(tmp_path) -> Settings:
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         ssh_failure_threshold=3,
         ssh_failure_window_minutes=10,
-        alert_recipients="admin@example.com",
     )

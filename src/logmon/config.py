@@ -20,19 +20,6 @@ class Settings(BaseSettings):
     ssh_failure_threshold: int = 5
     ssh_failure_window_minutes: int = 10
 
-    smtp_host: str | None = None
-    smtp_port: int = 587
-    smtp_username: str | None = None
-    smtp_password: str | None = None
-    smtp_sender: str = "logmon@localhost"
-    smtp_starttls: bool = True
-    # Comma-separated list of administrator addresses.
-    alert_recipients: str = ""
-
-    @property
-    def recipients(self) -> list[str]:
-        return [item.strip() for item in self.alert_recipients.split(",") if item.strip()]
-
 
 def get_settings() -> Settings:
     return Settings()

@@ -4,7 +4,7 @@ Centralized log monitoring for the load balancers (HAProxy), the Galera database
 portal. Syslog is received by rsyslog, parsed and classified in Python, stored in MariaDB,
 checked by rules that open incidents, and exposed through a REST API behind nginx.
 
-Everything runs on one Linux VPS, the rsyslog server. It uses the rsyslog, MariaDB and mail
+Everything runs on one Linux VPS, the rsyslog server. It uses the rsyslog and MariaDB
 services already running there; only the logmon application and nginx run in Docker. The other
 servers are separate VMs that reach it by IP. The stack uses plain TCP syslog and plain HTTP (no TLS).
 
@@ -14,7 +14,7 @@ Python project managed with [uv](https://docs.astral.sh/uv/).
 
 | Host | IP | Runs | Sends logs |
 | --- | --- | --- | --- |
-| rsyslog server (Linux VPS) | 192.168.100.120 | Host services: rsyslog, MariaDB, mail. Docker: migrate, API, collector, notifier, nginx | — |
+| rsyslog server (Linux VPS) | 192.168.100.120 | Host services: rsyslog, MariaDB. Docker: migrate, API, collector, nginx | — |
 | lb01 | 192.168.100.101 | HAProxy + Keepalived, rsyslog client | yes |
 | lb02 | 192.168.100.102 | HAProxy + Keepalived, rsyslog client | yes |
 | db01 | 192.168.100.111 | Galera (MariaDB), rsyslog client | yes |
@@ -31,9 +31,8 @@ Only this server runs Docker. Clients reach it by IP only.
    sender by IP (table below) and writes `/var/log/remote/<name>/<program>.log`.
 3. The collector reads new complete lines, parses them (RFC 5424, RFC 3164 or raw), classifies
    them and stores them in MariaDB. Rules run in the same transaction.
-4. A rule that fires opens an incident, or adds to an open one. A new incident queues an email.
-5. The notifier sends queued emails through the server's mail service.
-6. Client apps read the data through nginx on port 80, which allows only listed addresses.
+4. A rule that fires opens an incident, or adds to an open one.
+5. Client apps read the data through nginx on port 80, which allows only listed addresses.
 
 ### Name mapping (by IP)
 
@@ -60,11 +59,10 @@ Before you start, the VPS needs:
 
 - rsyslog running (`systemctl is-active rsyslog`)
 - MariaDB running, with the `Syslog` database and the `rsyslog` user
-- a mail server accepting mail on 127.0.0.1:25 (or the details of another SMTP server)
 - root (`sudo`) access
 
-Steps 1 to 8 install Docker, configure logmon and connect it to these services. If you are
-upgrading from the all-Docker version, read the note in step 7 first.
+Steps 1 to 7 install Docker, configure logmon and connect it to these services. If you are
+upgrading from the all-Docker version, read the note in step 6 first.
 
 ### 1. Install Docker (CentOS)
 
@@ -89,7 +87,7 @@ sudo mkdir -p /opt/logmon && sudo chown "$USER" /opt/logmon
 cd /opt/logmon
 cp .env.example .env
 chmod 600 .env   # it holds the database password
-nano .env        # set MYSQL_PASSWORD and ALERT_RECIPIENTS; check the other values
+nano .env        # set MYSQL_PASSWORD; check the other values
 ```
 
 The password goes into a connection URL, so characters such as `@ : / # %` break it. Letters
@@ -106,7 +104,7 @@ Do not copy `.venv`, `.env` or `*.db` from a development machine. `.env` is git-
 ### 4. Check the database
 
 logmon uses the existing MariaDB, database `Syslog`, user `rsyslog`. It creates its own tables
-there (`log_events`, `incidents`, `receiver_checkpoints`, `notification_outbox`) and does not
+there (`log_events`, `incidents`, `receiver_checkpoints`) and does not
 read or change other tables.
 
 ```bash
@@ -124,20 +122,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX ON Syslog.* TO 'rsyslog'@'lo
 
 MariaDB must accept TCP connections (`skip_networking` off). It can stay bound to 127.0.0.1.
 
-### 5. Check the mail server
-
-By default alerts go to the mail server on `127.0.0.1:25` with no login and no STARTTLS.
-
-```bash
-sudo ss -ltnp | grep ':25 '
-```
-
-Set `ALERT_RECIPIENTS` in `.env`. To deliver to outside addresses, the mail server itself must
-be able to send there, and may reject the default sender `logmon@localhost`: set `SMTP_SENDER`
-to an address in your domain. For a server that needs a login (usually port 587), set `SMTP_*`
-accordingly with `SMTP_STARTTLS=true`.
-
-### 6. Set up the server's rsyslog
+### 5. Set up the server's rsyslog
 
 rsyslog is already running, so only add the logmon configuration to it. First check what it
 already does:
@@ -182,7 +167,7 @@ sudo systemctl restart rsyslog
 sudo ss -ltnp | grep ':514 '      # rsyslogd should be listening
 ```
 
-### 7. Start the stack
+### 6. Start the stack
 
 Ports 80 and 8000 must be free on the server (`sudo ss -ltnp | grep -E ':(80|8000) '`). To use
 another HTTP port, change `listen` in `deploy/nginx/nginx.conf`.
@@ -195,11 +180,11 @@ docker compose ps -a
 
 `migrate` should show `Exited (0)` and `api` should show `healthy`.
 
-**Upgrading from the all-Docker version:** create `/var/log/remote` (step 6), then run
+**Upgrading from the all-Docker version:** create `/var/log/remote` (step 5), then run
 `docker compose down --remove-orphans` before restarting rsyslog, to free port 514. Data in the
 old `db-data` and `remote-logs` Docker volumes is not moved to the host.
 
-### 8. Open the firewall (firewalld)
+### 7. Open the firewall (firewalld)
 
 Allow only the sources that need access:
 
@@ -231,7 +216,6 @@ Host services (already on the VPS):
 | --- | --- | --- |
 | rsyslog | TCP syslog receiver, writes `/var/log/remote/<name>/<program>.log` | 514/tcp |
 | MariaDB | Database `Syslog` | 127.0.0.1:3306 |
-| Mail server | Sends alert emails | 127.0.0.1:25 |
 
 Docker (all on the host network):
 
@@ -241,7 +225,6 @@ Docker (all on the host network):
 | `api` | REST API (FastAPI), docs at `/docs` | 127.0.0.1:8000 |
 | `nginx` | HTTP entry point for client apps, with an IP allow list | 80/tcp |
 | `collector` | Reads the rsyslog files into the database | none |
-| `notifier` | Sends queued alert emails | none |
 
 ## Client VMs (lb01, lb02, db01, db02, db03, portal)
 
@@ -276,8 +259,8 @@ sudo sh -c 'tail -n 3 /var/log/remote/lb01/*.log'
 
 ## Test the whole chain
 
-This checks log delivery, storage, incidents and email. It creates a **real critical incident**
-and sends a real alert to `ALERT_RECIPIENTS`, so tell the recipients first. On one client VM:
+This checks log delivery, storage and incidents. It creates a **real critical incident**, which
+anything watching the API will see. On one client VM:
 
 ```bash
 logger -t logmon-test "TEST ONLY: No space left on device"
@@ -288,12 +271,9 @@ After about a minute, on the rsyslog server:
 ```bash
 curl "http://127.0.0.1/api/v1/logs?search=TEST+ONLY"    # the line was stored
 curl "http://127.0.0.1/api/v1/incidents?status=open"    # an incident was opened
-docker compose logs notifier --tail 5                   # sent: 1 on the pass that sent it
 ```
 
-`sent` means the mail server accepted the message, not that it reached the inbox. If it does not
-arrive, check the mail server's log (for Postfix, `sudo journalctl -u postfix`) and the spam
-folder. Then resolve the test incident, using its `id` from the second command:
+Then resolve the test incident, using its `id` from the second command:
 
 ```bash
 curl -X POST "http://127.0.0.1/api/v1/incidents/<id>/resolve"
@@ -307,10 +287,9 @@ curl -X POST "http://127.0.0.1/api/v1/incidents/<id>/resolve"
 | No files under `/var/log/remote/` | The sender is in `$AllowedSender`, firewalld allows it, and its forwarder is running |
 | Files exist but no logs are stored | `docker compose logs collector`. An unreadable folder can produce no message: check `getent group logmon` shows GID 10001 and `sudo getfacl /var/log/remote /var/log/remote/*` shows the `logmon` group. Folders created before the ACL was set need `sudo setfacl -R -m g:logmon:rX /var/log/remote` |
 | `migrate` fails | `docker compose logs migrate`. Check the password, grants and TCP access (step 4) |
-| A container fails with a missing bind source | `/var/log/remote` does not exist (step 6) |
+| A container fails with a missing bind source | `/var/log/remote` does not exist (step 5) |
 | `nginx` keeps restarting | `docker compose logs nginx`. Port 80 may be in use |
 | API returns 403 | Add the client address to the `allow` lines in `deploy/nginx/nginx.conf`, then `docker compose restart nginx` |
-| No alert email | `docker compose logs notifier`, `ALERT_RECIPIENTS` and `SMTP_*` in `.env`, and the mail server's log. A repeat of an open incident sends no new email. After 5 failed attempts a message is marked `failed` and is not retried |
 
 After changing `.env`, run `docker compose up -d` to apply it.
 
@@ -347,7 +326,7 @@ docker compose down                         # stop logmon; host services keep ru
 Update after a code or config change: copy the changed files to the server, then run
 `docker compose up -d --build`. After an nginx config change, also run
 `docker compose restart nginx`. A receiver config change needs the copy and rsyslog restart from
-step 6. Data stays in the host's MariaDB. Received log files are rotated daily, keeping 14
+step 5. Data stays in the host's MariaDB. Received log files are rotated daily, keeping 14
 rotations. `migrate` creates missing tables but does not alter existing ones.
 
 ## Configuration
@@ -362,10 +341,6 @@ variables inside the containers.
 | `MYSQL_DATABASE`, `MYSQL_USER` | Syslog, rsyslog | Database and user |
 | `LOGMON_SSH_FAILURE_THRESHOLD` | 5 | Failed SSH logins from one host that open an incident |
 | `LOGMON_SSH_FAILURE_WINDOW_MINUTES` | 10 | Window for the SSH threshold |
-| `SMTP_HOST`, `SMTP_PORT` | 127.0.0.1, 25 | Mail server. Set `SMTP_HOST=` (empty) to keep alerts queued |
-| `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | Only if the mail server needs a login |
-| `SMTP_SENDER`, `SMTP_STARTTLS` | logmon@localhost, false | Sender address and STARTTLS |
-| `ALERT_RECIPIENTS` | empty | Comma-separated administrator addresses |
 
 ## What is detected
 
@@ -381,8 +356,9 @@ variables inside the containers.
 | `ssh_bruteforce` | SSH failures from one host reach the threshold | Warning |
 | `error_log` | Any log at error level or worse | Warning, or Critical for crit and above |
 
-Each incident is keyed by rule, host and component. Repeats add to its count. Only a new
-incident queues an email. After an incident is resolved, the next time its rule fires a new
+Each incident is keyed by rule, host and component. Repeats add to its count. logmon sends
+no email or other notifications; read incidents through the API. After an incident is resolved,
+the next time its rule fires a new
 incident opens.
 
 ## How it works (code)
@@ -395,8 +371,6 @@ incident opens.
   checkpoint are written in one transaction, so a crash neither loses nor duplicates events.
   Rotation is detected by inode change or by the file shrinking.
 - **Incidents** (`src/logmon/rules.py`): the rules above.
-- **Notifications** (`src/logmon/notifier.py`): messages stay `pending` until SMTP succeeds, and
-  are marked `failed` after 5 attempts.
 
 ## Known limits
 
@@ -421,8 +395,8 @@ uv run pytest            # run the test suite
 uv run logmon --help     # command line entry points
 ```
 
-Commands: `init-db`, `collect`, `notify`, `serve`. `collect` and `notify` also accept `--once`
-for a single pass. Without a `.env` or `LOGMON_DATABASE_URL`, they use a local SQLite file.
+Commands: `init-db`, `collect`, `serve`. `collect` also accepts `--once` for a single pass.
+Without a `.env` or `LOGMON_DATABASE_URL`, they use a local SQLite file.
 
 ## Project layout
 
@@ -434,7 +408,6 @@ src/logmon/
   classification.py  message classification and fingerprints
   collector.py       checkpointed file collector
   rules.py           analysis and incident engine
-  notifier.py        SMTP outbox worker
   api.py             FastAPI application
   cli.py             command line entry points
 deploy/
@@ -442,7 +415,7 @@ deploy/
   rsyslog/client/    forwarder for each VM, HAProxy and MariaDB logging snippets
   nginx/nginx.conf   reverse proxy and client allow list
 tests/               pytest suite
-Dockerfile           application image (API, collector, notifier, migrate)
+Dockerfile           application image (API, collector, migrate)
 docker-compose.yml   logmon and nginx containers
 .env.example         settings template
 ```

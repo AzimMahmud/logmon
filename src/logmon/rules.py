@@ -1,8 +1,8 @@
 """Analysis and incident engine.
 
 Each rule turns log events into findings. A finding opens an incident, or increments the
-occurrence count of the open incident with the same dedupe key. Only newly opened incidents
-queue an email, so a flapping service does not flood the administrators."""
+occurrence count of the open incident with the same dedupe key, so a flapping service does not
+open many incidents."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from logmon.config import Settings
-from logmon.db import Incident, LogEvent, NotificationOutbox, utcnow
+from logmon.db import Incident, LogEvent, utcnow
 
 CRITICAL_SERVICES = {"haproxy", "keepalived", "mariadb", "mysqld", "galera"}
 GALERA_UNHEALTHY = re.compile(r"non-Primary|not ready|desync|Node is not", re.IGNORECASE)
@@ -153,14 +153,4 @@ class RuleEngine:
         )
         session.add(incident)
         session.flush()
-        session.add(NotificationOutbox(
-            incident_id=incident.id,
-            subject=f"[{finding.severity.upper()}] {finding.title}"[:255],
-            body=(
-                f"Rule: {finding.rule_id}\n"
-                f"Host: {finding.host or '-'}\n"
-                f"Component: {finding.component or '-'}\n"
-                f"Sample: {finding.sample_message}\n"
-            ),
-        ))
         return incident, True

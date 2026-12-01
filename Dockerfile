@@ -1,4 +1,4 @@
-# Application image for logmon (API, collector and notifier share it).
+# Application image for logmon (API and collector share it).
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

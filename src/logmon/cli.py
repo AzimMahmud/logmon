@@ -1,4 +1,4 @@
-"""Command line entry points: init-db, collect, notify, serve."""
+"""Command line entry points: init-db, collect, serve."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from sqlalchemy.engine import make_url
 from logmon.collector import FileCollector
 from logmon.config import Settings, get_settings
 from logmon.db import init_db, make_engine, make_session_factory
-from logmon.notifier import deliver_pending
 from logmon.rules import RuleEngine
 
 
@@ -66,16 +65,6 @@ def cmd_collect(settings: Settings, args: argparse.Namespace) -> int:
         time.sleep(args.interval)
 
 
-def cmd_notify(settings: Settings, args: argparse.Namespace) -> int:
-    _, sessions = _runtime(settings)
-    while True:
-        counts = deliver_pending(sessions, settings)
-        logging.getLogger("logmon").info("notifications: %s", counts)
-        if args.once:
-            return 0
-        time.sleep(args.interval)
-
-
 def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -96,11 +85,6 @@ def build_parser() -> argparse.ArgumentParser:
     collect.add_argument("--once", action="store_true", help="process once and exit")
     collect.add_argument("--interval", type=float, default=5.0, help="seconds between passes")
     collect.set_defaults(func=cmd_collect)
-
-    notify = sub.add_parser("notify", help="send pending email notifications")
-    notify.add_argument("--once", action="store_true")
-    notify.add_argument("--interval", type=float, default=30.0)
-    notify.set_defaults(func=cmd_notify)
 
     serve = sub.add_parser("serve", help="run the REST API")
     serve.add_argument("--host", default="127.0.0.1")

@@ -1,8 +1,8 @@
-# logmon application and nginx. rsyslog, MariaDB and the mail server are NOT in this stack: they
-# are the services already running on the VPS. All containers use the host network, so they reach
-# MariaDB and the mail server on 127.0.0.1.
+# logmon application and nginx. rsyslog and MariaDB are NOT in this stack: they are the services
+# already running on the VPS. All containers use the host network, so they reach MariaDB on
+# 127.0.0.1.
 #
-#   cp .env.example .env     # then set the passwords and recipients
+#   cp .env.example .env     # then set the database password
 #   docker compose up -d --build
 
 x-app-env: &app-env
@@ -11,13 +11,6 @@ x-app-env: &app-env
   LOGMON_BATCH_SIZE: "500"
   LOGMON_SSH_FAILURE_THRESHOLD: "${LOGMON_SSH_FAILURE_THRESHOLD:-5}"
   LOGMON_SSH_FAILURE_WINDOW_MINUTES: "${LOGMON_SSH_FAILURE_WINDOW_MINUTES:-10}"
-  LOGMON_SMTP_HOST: "${SMTP_HOST-127.0.0.1}"
-  LOGMON_SMTP_PORT: "${SMTP_PORT:-25}"
-  LOGMON_SMTP_USERNAME: "${SMTP_USERNAME:-}"
-  LOGMON_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
-  LOGMON_SMTP_SENDER: "${SMTP_SENDER:-logmon@localhost}"
-  LOGMON_SMTP_STARTTLS: "${SMTP_STARTTLS:-false}"
-  LOGMON_ALERT_RECIPIENTS: "${ALERT_RECIPIENTS:-}"
 
 x-app: &app
   build:
@@ -82,9 +75,3 @@ services:
         read_only: true
         bind:
           create_host_path: false   # fail if the host setup step was skipped
-
-  notifier:
-    <<: *app
-    command: ["notify", "--interval", "30"]
-    healthcheck:
-      disable: true

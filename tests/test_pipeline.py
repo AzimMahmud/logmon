@@ -1,17 +1,15 @@
-"""Collector, rule engine, notifier and API tests (end to end on a temporary SQLite database)."""
+"""Collector, rule engine and API tests (end to end on a temporary SQLite database)."""
 
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from logmon.api import create_app
 from logmon.collector import FileCollector
-from logmon.db import Incident, LogEvent, NotificationOutbox, ReceiverCheckpoint
-from logmon.notifier import deliver_pending
+from logmon.db import Incident, LogEvent, ReceiverCheckpoint
 from logmon.rules import RuleEngine
 
 
@@ -90,7 +88,6 @@ def test_error_and_service_events_open_incident_once(tmp_path, session_factory, 
         stopped = next(i for i in incidents if i.rule_id == "critical_service_stopped")
         assert stopped.severity == "critical"
         assert stopped.occurrences == 2
-        assert session.scalar(select(func.count()).select_from(NotificationOutbox)) == len(incidents)
 
 
 def test_ssh_bruteforce_threshold(tmp_path, session_factory, settings):
@@ -104,42 +101,6 @@ def test_ssh_bruteforce_threshold(tmp_path, session_factory, settings):
     with session_factory() as session:
         rule_ids = session.scalars(select(Incident.rule_id)).all()
     assert "ssh_bruteforce" in rule_ids  # threshold is 3 in the test settings
-
-
-def test_notifier_without_smtp_keeps_messages_pending(session_factory, settings):
-    with session_factory() as session:
-        session.add(NotificationOutbox(subject="s", body="b"))
-        session.commit()
-    result = deliver_pending(session_factory, settings)
-    assert result["sent"] == 0
-    with session_factory() as session:
-        assert session.scalar(select(NotificationOutbox.status)) == "pending"
-
-
-def test_notifier_sends_and_marks_sent(session_factory, settings):
-    settings.smtp_host = "smtp.example.com"
-    settings.smtp_starttls = False
-    sent: list = []
-
-    class FakeSMTP:
-        def __init__(self, host, port, timeout):
-            self.host = host
-
-        def send_message(self, message):
-            sent.append(message)
-
-        def quit(self):
-            pass
-
-    with session_factory() as session:
-        session.add(NotificationOutbox(subject="[CRITICAL] down", body="details"))
-        session.commit()
-    result = deliver_pending(session_factory, settings, smtp_factory=FakeSMTP)
-    assert result == {"sent": 1, "failed": 0, "skipped": 0}
-    assert sent[0]["Subject"] == "[CRITICAL] down"
-    assert sent[0]["To"] == "admin@example.com"
-    with session_factory() as session:
-        assert session.scalar(select(NotificationOutbox.status)) == "sent"
 
 
 def test_api_log_filters_and_pagination(tmp_path, session_factory, settings):
@@ -192,9 +153,3 @@ def test_checkpoint_is_stored_per_file(tmp_path, session_factory, settings):
     with session_factory() as session:
         checkpoint = session.get(ReceiverCheckpoint, str(log))
         assert checkpoint.offset == log.stat().st_size
-
-
-def test_settings_recipients_parsing():
-    s = SimpleNamespace(alert_recipients=" a@x.org, ,b@x.org ")
-    from logmon.config import Settings
-    assert Settings.recipients.fget(s) == ["a@x.org", "b@x.org"]

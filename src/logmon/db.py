@@ -85,20 +85,6 @@ class ReceiverCheckpoint(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
-class NotificationOutbox(Base):
-    __tablename__ = "notification_outbox"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    incident_id: Mapped[int | None] = mapped_column(Integer)
-    subject: Mapped[str] = mapped_column(String(255))
-    body: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | sent | failed
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    last_error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
-
-
 # The database may be an existing one with a non-Unicode default character set.
 for _table in Base.metadata.tables.values():
     _table.dialect_options["mysql"]["charset"] = "utf8mb4"
