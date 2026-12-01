@@ -1,7 +1,7 @@
 [project]
 name = "logmon"
 version = "0.1.0"
-description = "Add your description here"
+description = "Read-only log query API over the rsyslog database"
 authors = [
     { name = "Azim Mahmud", email = "mahamud.azim@gmail.com" }
 ]

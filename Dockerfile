@@ -1,4 +1,4 @@
-# Application image for logmon (API and collector share it).
+# Application image for the logmon API.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,11 +19,9 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev
 
-# Unprivileged user. The GID must match the host's logmon group, which can read the files that
-# rsyslog writes (see README.md).
+# Unprivileged user.
 RUN groupadd --system --gid 10001 logmon \
  && useradd --system --uid 10001 --gid logmon --home /app --shell /usr/sbin/nologin logmon \
- && mkdir -p /var/log/remote \
  && chown logmon:logmon /app
 USER logmon
 

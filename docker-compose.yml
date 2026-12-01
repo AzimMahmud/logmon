@@ -1,51 +1,32 @@
-# logmon application and nginx. rsyslog and MariaDB are NOT in this stack: they are the services
-# already running on the VPS. All containers use the host network, so they reach MariaDB on
-# 127.0.0.1.
+# Read-only log query API and nginx. rsyslog and MariaDB are NOT in this stack: they are the
+# services already running on the VPS, and rsyslog writes the logs into the database. Both
+# containers use the host network, so the API reaches MariaDB on 127.0.0.1.
 #
 #   cp .env.example .env     # then set the database password
 #   docker compose up -d --build
 
-x-app-env: &app-env
-  LOGMON_DATABASE_URL: "mysql+pymysql://${MYSQL_USER:-rsyslog}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@${MYSQL_HOST:-127.0.0.1}:${MYSQL_PORT:-3306}/${MYSQL_DATABASE:-Syslog}?charset=utf8mb4"
-  LOGMON_LOG_GLOB: "/var/log/remote/*/*.log"
-  LOGMON_BATCH_SIZE: "500"
-  LOGMON_SSH_FAILURE_THRESHOLD: "${LOGMON_SSH_FAILURE_THRESHOLD:-5}"
-  LOGMON_SSH_FAILURE_WINDOW_MINUTES: "${LOGMON_SSH_FAILURE_WINDOW_MINUTES:-10}"
-
-x-app: &app
-  build:
-    context: .
-    dockerfile: Dockerfile
-  image: logmon:0.1.0
-  environment:
-    <<: *app-env
-  network_mode: host
-  restart: unless-stopped
-  depends_on:
-    migrate:
-      condition: service_completed_successfully
-  security_opt:
-    - no-new-privileges:true
-  read_only: true
-  tmpfs:
-    - /tmp
-  cap_drop:
-    - ALL
-
 services:
-  # One-shot: creates any missing logmon tables, then exits.
-  migrate:
-    <<: *app
-    command: ["init-db"]
-    restart: "no"
-    depends_on: {}
-
-  # Listens on loopback only. Client apps reach it through nginx.
+  # Listens on loopback only. Clients reach it through nginx.
   api:
-    <<: *app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: logmon:0.2.0
     command: ["serve", "--host", "127.0.0.1", "--port", "8000"]
+    environment:
+      LOGMON_DATABASE_URL: "mysql+pymysql://${MYSQL_USER:-rsyslog}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@${MYSQL_HOST:-127.0.0.1}:${MYSQL_PORT:-3306}/${MYSQL_DATABASE:-Syslog}?charset=utf8mb4"
+      LOGMON_DB_UTC_OFFSET: "${DB_UTC_OFFSET:-+00:00}"
+    network_mode: host
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
 
-  # Entry point for client apps on other VPSes (plain HTTP, port 8080). The port and the allowed
+  # Entry point for clients on other servers (plain HTTP, port 8080). The port and the allowed
   # client addresses are in deploy/nginx/nginx.conf.
   nginx:
     image: nginx:1.27-alpine
@@ -56,22 +37,3 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-
-  # The image health check probes the API, which these workers do not run.
-  collector:
-    <<: *app
-    command: ["collect", "--interval", "5"]
-    healthcheck:
-      disable: true
-    # The host files are labelled for rsyslog. Relabelling them for containers with :z could stop
-    # rsyslog from writing, so SELinux confinement is off for this container only.
-    security_opt:
-      - no-new-privileges:true
-      - label:disable
-    volumes:
-      - type: bind
-        source: /var/log/remote   # written by the host's rsyslog
-        target: /var/log/remote
-        read_only: true
-        bind:
-          create_host_path: false   # fail if the host setup step was skipped

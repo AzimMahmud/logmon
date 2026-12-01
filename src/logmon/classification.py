@@ -1,11 +1,10 @@
 """Rule-based classification of log messages into categories, components and event names.
 
-Rules are checked in order and the first match wins. Unmatched messages are kept as
-"unclassified" rather than dropped."""
+Rules are checked in order and the first match wins. Unmatched messages are
+"unclassified"."""
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 
@@ -91,8 +90,6 @@ _RULES: tuple[_Rule, ...] = (
 
 UNCLASSIFIED = Classification("unclassified", "unknown", None, "unknown", "other")
 
-_VOLATILE = re.compile(r"0x[0-9a-f]+|\d+", re.IGNORECASE)
-
 
 def classify(message: str, syslog_tag: str | None) -> Classification:
     for rule in _RULES:
@@ -121,9 +118,3 @@ def _component_from_name(name: str) -> str | None:
         return None
     component = re.sub(r"[^a-z0-9_.@-]", "", words[0].lower())
     return component or None
-
-
-def fingerprint(message: str) -> str:
-    """Stable group key: numbers and hex values are masked so recurring errors group together."""
-    normalized = _VOLATILE.sub("#", message.strip().lower())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()

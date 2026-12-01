@@ -1,4 +1,4 @@
-from logmon.classification import classify, fingerprint
+from logmon.classification import classify
 
 
 def test_systemd_start_extracts_component():
@@ -43,8 +43,3 @@ def test_dotnet_and_python_exceptions():
 def test_unmatched_message_is_unclassified_not_dropped():
     result = classify("something nobody has a rule for", None)
     assert result.category == "unclassified"
-
-
-def test_fingerprint_groups_numbers_together():
-    assert fingerprint("timeout after 1200 ms") == fingerprint("timeout after 980 ms")
-    assert fingerprint("timeout after 1200 ms") != fingerprint("connection refused")

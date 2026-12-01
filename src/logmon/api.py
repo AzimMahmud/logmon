@@ -1,26 +1,39 @@
-"""REST API for the existing web applications (log viewer, incidents).
+"""Read-only REST API for querying the logs that rsyslog stores in the database.
 
 Note: no `from __future__ import annotations` here. FastAPI must evaluate the parameter
 annotations, and the dependency type alias is defined locally inside create_app."""
 
+import re
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from logmon.classification import classify
 from logmon.config import get_settings
-from logmon.db import Incident, LogEvent, make_engine, make_session_factory, utcnow
+from logmon.db import SystemEvent, make_engine, make_session_factory
+
+FACILITY_NAMES = (
+    "kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news",
+    "uucp", "cron", "authpriv", "ftp", "ntp", "security", "console", "solaris-cron",
+    "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7",
+)
+SEVERITY_NAMES = ("emerg", "alert", "crit", "err", "warning", "notice", "info", "debug")
+
+FacilityName = Literal[FACILITY_NAMES]
+SeverityName = Literal[SEVERITY_NAMES]
+
+# Categories are worked out when a row is read, so the database cannot filter on them.
+_UNSUPPORTED_FILTERS = ("message_type", "category", "subcategory")
+
+_TAG = re.compile(r"^(?P<program>[^\[:\s]*)(?:\[(?P<pid>[^\]]*)\])?")
 
 
-def _naive_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is not None:
-        value = value.astimezone(timezone.utc).replace(tzinfo=None)
-    return value
+def _name(names: tuple[str, ...], code: int | None) -> str | None:
+    return names[code] if code is not None and 0 <= code < len(names) else None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -29,44 +42,10 @@ def _iso(value: datetime | None) -> str | None:
     return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _event_json(event: LogEvent) -> dict[str, Any]:
-    return {
-        "id": event.id,
-        "date": _iso(event.event_timestamp),
-        "received_timestamp": _iso(event.received_timestamp),
-        "facility": event.facility,
-        "severity": event.severity,
-        "host": event.host,
-        "syslog_tag": event.syslog_tag,
-        "process_id": event.process_id,
-        "message_type": event.message_type,
-        "category": event.category,
-        "subcategory": event.subcategory,
-        "component": event.component,
-        "event_name": event.event_name,
-        "message": event.message,
-    }
-
-
-def _incident_json(incident: Incident) -> dict[str, Any]:
-    return {
-        "id": incident.id,
-        "rule_id": incident.rule_id,
-        "severity": incident.severity,
-        "status": incident.status,
-        "title": incident.title,
-        "host": incident.host,
-        "component": incident.component,
-        "first_seen": _iso(incident.first_seen),
-        "last_seen": _iso(incident.last_seen),
-        "occurrences": incident.occurrences,
-        "sample_message": incident.sample_message,
-        "resolved_at": _iso(incident.resolved_at),
-    }
-
-
-def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
-    app = FastAPI(title="Centralized Log Monitoring API", version="0.1.0")
+def create_app(
+    session_factory: sessionmaker[Session], db_offset: timedelta = timedelta(0)
+) -> FastAPI:
+    app = FastAPI(title="Centralized Log Monitoring API", version="0.2.0")
 
     def get_session() -> Iterator[Session]:
         with session_factory() as session:
@@ -74,62 +53,97 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
 
     SessionDep = Annotated[Session, Depends(get_session)]
 
+    def to_db_time(value: datetime) -> datetime:
+        """A query time (UTC unless it says otherwise) as stored in the database."""
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value + db_offset
+
+    def from_db_time(value: datetime | None) -> str | None:
+        return None if value is None else _iso(value - db_offset)
+
+    def event_json(event: SystemEvent) -> dict[str, Any]:
+        match = _TAG.match(event.syslog_tag or "")
+        program, pid = match["program"] or None, match["pid"]
+        message = (event.message or "").removeprefix(" ")  # rsyslog keeps a leading space
+        kind = classify(message, program)
+        return {
+            "id": event.id,
+            "date": from_db_time(event.reported_at),
+            "received_timestamp": from_db_time(event.received_at),
+            "facility": _name(FACILITY_NAMES, event.facility),
+            "severity": _name(SEVERITY_NAMES, event.severity),
+            "host": event.host,
+            "syslog_tag": program,
+            "process_id": pid,
+            "message_type": kind.message_type,
+            "category": kind.category,
+            "subcategory": kind.subcategory,
+            "component": kind.component,
+            "event_name": kind.event_name,
+            "message": message,
+        }
+
     @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
-        return {"success": True, "data": {"status": "ok", "time": _iso(utcnow())}}
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        return {"success": True, "data": {"status": "ok", "time": _iso(now)}}
 
     @app.get("/api/v1/logs")
     def list_logs(
+        request: Request,
         session: SessionDep,
         from_: Annotated[datetime | None, Query(alias="from")] = None,
         to: datetime | None = None,
         host: str | None = None,
-        facility: str | None = None,
-        severity: str | None = None,
-        syslog_tag: str | None = None,
-        process_id: str | None = None,
-        message_type: str | None = None,
-        category: str | None = None,
-        subcategory: str | None = None,
+        facility: FacilityName | None = None,
+        severity: SeverityName | None = None,
+        syslog_tag: Annotated[str | None, Query(min_length=1, max_length=60)] = None,
+        process_id: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
         search: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=500)] = 50,
         order: Literal["asc", "desc"] = "desc",
     ) -> dict[str, Any]:
-        conditions = []
-        start, end = _naive_utc(from_), _naive_utc(to)
-        if start is not None:
-            conditions.append(LogEvent.event_timestamp >= start)
-        if end is not None:
-            conditions.append(LogEvent.event_timestamp <= end)
-        for column, value in (
-            (LogEvent.host, host),
-            (LogEvent.facility, facility),
-            (LogEvent.severity, severity),
-            (LogEvent.syslog_tag, syslog_tag),
-            (LogEvent.process_id, process_id),
-            (LogEvent.message_type, message_type),
-            (LogEvent.category, category),
-            (LogEvent.subcategory, subcategory),
-        ):
-            if value is not None:
-                conditions.append(column == value)
-        if search:
-            conditions.append(LogEvent.message.contains(search, autoescape=True))
+        unsupported = [name for name in _UNSUPPORTED_FILTERS if name in request.query_params]
+        if unsupported:
+            raise HTTPException(status_code=400, detail=f"unsupported filter: {', '.join(unsupported)}")
 
-        total = session.scalar(select(func.count()).select_from(LogEvent).where(*conditions)) or 0
-        order_by = LogEvent.event_timestamp.asc() if order == "asc" else LogEvent.event_timestamp.desc()
+        conditions = []
+        if from_ is not None:
+            conditions.append(SystemEvent.reported_at >= to_db_time(from_))
+        if to is not None:
+            conditions.append(SystemEvent.reported_at <= to_db_time(to))
+        if host is not None:
+            conditions.append(SystemEvent.host == host)
+        if facility is not None:
+            conditions.append(SystemEvent.facility == FACILITY_NAMES.index(facility))
+        if severity is not None:
+            conditions.append(SystemEvent.severity == SEVERITY_NAMES.index(severity))
+        if syslog_tag is not None:
+            # Stored as "name", "name:" or "name[pid]:".
+            conditions.append(or_(
+                SystemEvent.syslog_tag.in_([syslog_tag, f"{syslog_tag}:"]),
+                SystemEvent.syslog_tag.startswith(f"{syslog_tag}[", autoescape=True),
+            ))
+        if process_id is not None:
+            conditions.append(SystemEvent.syslog_tag.contains(f"[{process_id}]", autoescape=True))
+        if search:
+            conditions.append(SystemEvent.message.contains(search, autoescape=True))
+
+        total = session.scalar(select(func.count()).select_from(SystemEvent).where(*conditions)) or 0
+        columns = (SystemEvent.reported_at, SystemEvent.id)
         rows = session.scalars(
-            select(LogEvent)
+            select(SystemEvent)
             .where(*conditions)
-            .order_by(order_by, LogEvent.received_timestamp.desc())
+            .order_by(*(c.asc() if order == "asc" else c.desc() for c in columns))
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).all()
         return {
             "success": True,
             "data": {
-                "items": [_event_json(row) for row in rows],
+                "items": [event_json(row) for row in rows],
                 "pagination": {
                     "page": page,
                     "page_size": page_size,
@@ -139,34 +153,10 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             },
         }
 
-    @app.get("/api/v1/incidents")
-    def list_incidents(
-        session: SessionDep,
-        status: Literal["open", "resolved"] | None = "open",
-        severity: Literal["critical", "warning"] | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    ) -> dict[str, Any]:
-        query = select(Incident).order_by(Incident.last_seen.desc()).limit(limit)
-        if status:
-            query = query.where(Incident.status == status)
-        if severity:
-            query = query.where(Incident.severity == severity)
-        return {"success": True, "data": {"items": [_incident_json(i) for i in session.scalars(query)]}}
-
-    @app.post("/api/v1/incidents/{incident_id}/resolve")
-    def resolve_incident(incident_id: int, session: SessionDep) -> dict[str, Any]:
-        incident = session.get(Incident, incident_id)
-        if incident is None:
-            raise HTTPException(status_code=404, detail="incident not found")
-        incident.status = "resolved"
-        incident.resolved_at = utcnow()
-        session.commit()
-        return {"success": True, "data": _incident_json(incident)}
-
     return app
 
 
 def create_default_app() -> FastAPI:
     """Factory for `uvicorn logmon.api:create_default_app --factory`."""
     settings = get_settings()
-    return create_app(make_session_factory(make_engine(settings.database_url)))
+    return create_app(make_session_factory(make_engine(settings.database_url)), settings.db_offset)
